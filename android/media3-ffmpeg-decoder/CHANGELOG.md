@@ -6,7 +6,8 @@ Newest first.
 
 - New FFmpeg decoder `mp3`. It decodes MPEG audio layers I, II and III. Media3 uses this name for MP2 too, so ExoPlayer plays MP2 channels on a TV without an MP2 decoder.
 - The workflow checks that each `libffmpegJNI.so` has the three decoders.
-- Same FFmpeg commit, Media3 files, NDK and flags.
+- FFmpeg is built with NDK 30.0.16248370, as the README says. Before, the GitHub runner built it with its own NDK (clang 18), because the script took `ANDROID_NDK_HOME`. The script stops now when the NDK is missing, and the workflow checks the compiler.
+- Same FFmpeg commit, Media3 files and flags.
 
 ## 1.11.1-lgpl.5
 

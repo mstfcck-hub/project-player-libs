@@ -36,6 +36,15 @@ jobs:
           java-version: 21
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370" "cmake;3.22.1" > /dev/null
       - run: ./setup_ffmpeg.sh
+      # FFmpeg must come from the pinned NDK only, not from the NDK of the runner.
+      - name: Check FFmpeg compiler
+        run: |
+          want=$("$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version | grep -oE 'based on r[0-9a-z]+')
+          for abi in armeabi-v7a arm64-v8a; do
+            got=$(readelf -p .comment src/main/jni/ffmpeg/android-libs/$abi/libavcodec.a | grep -oE 'based on r[0-9a-z]+' | sort -u)
+            echo "$abi: $got"
+            [ "$got" = "$want" ]
+          done
       - run: ./gradlew publishReleasePublicationToMavenRepository
       # Google Play: 64-bit libraries must support 16 KB pages (https://developer.android.com/guide/practices/page-sizes).
       # Fail when a LOAD segment of a 64-bit .so in the AAR is aligned to less than 16 KB (0x4000). The rule is for

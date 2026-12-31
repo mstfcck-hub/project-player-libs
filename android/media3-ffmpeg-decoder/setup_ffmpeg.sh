@@ -15,7 +15,9 @@ ENABLED_DECODERS=(ac3 eac3 mp3)
 
 JNI="$(cd "$(dirname "$0")/src/main/jni" && pwd)"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-NDK="${ANDROID_NDK_HOME:-$SDK/ndk/$NDK_VERSION}"
+# Always this NDK: a GitHub runner sets ANDROID_NDK_HOME to its own, other version.
+NDK="$SDK/ndk/$NDK_VERSION"
+[[ -d "$NDK" ]] || { echo "NDK $NDK_VERSION is missing in $SDK/ndk. Install it with: sdkmanager \"ndk;$NDK_VERSION\"" >&2; exit 1; }
 case "$(uname -s)" in
     Darwin) HOST=darwin-x86_64 ;;
     *) HOST=linux-x86_64 ;;
