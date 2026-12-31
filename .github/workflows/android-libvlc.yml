@@ -1,0 +1,99 @@
+# android/libvlc: libVLC without GPL code. Both ABIs build in parallel jobs.
+# Tag android-libvlc-v<version>: release with the Maven repository (zip), the source archive and SHA256SUMS.
+# Push to a branch: the same build, as a check only. Manual run: the release files also stay as a workflow artifact.
+# The jobs hand over their files in the Actions cache, not as artifacts: they are large, and artifact storage is small.
+name: android-libvlc
+
+on:
+  push:
+    tags: ["android-libvlc-v*"]
+    branches-ignore: [main]
+    # GitHub does not use the path filter for tags.
+    paths: ["android/libvlc/**", ".github/workflows/android-libvlc.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: android/libvlc
+
+jobs:
+  abi:
+    strategy:
+      matrix:
+        abi: [arm, arm64]
+    runs-on: ubuntu-latest
+    # A build from source takes about an hour. GitHub stops a job after 6 hours.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "android-libvlc-v$(./setup_libvlc.sh version)"
+      # The VideoLAN image and the build need about 20 GB. Remove large runner tools that this job does not use.
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL && df -h /
+      - run: ./setup_libvlc.sh abi ${{ matrix.abi }}
+      - if: matrix.abi == 'arm64'
+        run: ./setup_libvlc.sh source
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: libvlc-${{ github.run_id }}-${{ matrix.abi }}
+          path: |
+            android/libvlc/out/jni
+            android/libvlc/out/symbols
+            android/libvlc/out/*.log
+            android/libvlc/out/*-source.tar.gz
+
+  release:
+    needs: abi
+    permissions:
+      contents: write # gh release create
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: libvlc-${{ github.run_id }}-arm
+          fail-on-cache-miss: true
+          # The same list as in the abi job: the cache version depends on it.
+          path: |
+            android/libvlc/out/jni
+            android/libvlc/out/symbols
+            android/libvlc/out/*.log
+            android/libvlc/out/*-source.tar.gz
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: libvlc-${{ github.run_id }}-arm64
+          fail-on-cache-miss: true
+          # The same list as in the abi job: the cache version depends on it.
+          path: |
+            android/libvlc/out/jni
+            android/libvlc/out/symbols
+            android/libvlc/out/*.log
+            android/libvlc/out/*-source.tar.gz
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+      - run: ./setup_libvlc.sh publish
+      - name: Assets
+        run: |
+          V=$(./setup_libvlc.sh version)
+          A="$GITHUB_WORKSPACE/assets"
+          mkdir -p "$A"
+          (cd m2 && zip -qr "$A/libvlc-$V-m2.zip" .)
+          mv out/libvlc-$V-source.tar.gz out/*.log "$A/"
+          git archive --format=tar.gz --prefix="android-libvlc-$V/" -o "$A/android-libvlc-$V-scripts.tar.gz" HEAD .
+          (cd "$A" && sha256sum *.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE"/assets/* --title "$GITHUB_REF_NAME" --notes "libVLC $(./setup_libvlc.sh version) without GPL code. See android/libvlc/README.md and CHANGELOG.md."
+      - if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          # Without the source archive (about 500 MB, see the top of this file). A release has it.
+          path: |
+            assets/*
+            !assets/*-source.tar.gz
+          retention-days: 7

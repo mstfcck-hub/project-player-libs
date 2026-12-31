@@ -1,0 +1,89 @@
+# android/media3-ffmpeg-decoder: the Media3 FFmpeg audio decoder (FFmpeg LGPL, AC-3 and E-AC-3).
+# Tag android-media3-ffmpeg-decoder-v<version>: release with the Maven repository (zip), the source archives and
+# SHA256SUMS. Push to a branch: the same build, as a check only. Manual run: the release files also stay as a workflow artifact.
+name: android-media3-ffmpeg-decoder
+
+on:
+  push:
+    tags: ["android-media3-ffmpeg-decoder-v*"]
+    branches-ignore: [main]
+    # GitHub does not use the path filter for tags.
+    paths: ["android/media3-ffmpeg-decoder/**", ".github/workflows/android-media3-ffmpeg-decoder.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: android/media3-ffmpeg-decoder
+
+jobs:
+  build:
+    permissions:
+      contents: write # gh release create
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        run: echo "v=$(sed -n 's/^ *version = "\(.*-lgpl\.[0-9]*\)"/\1/p' build.gradle.kts)" >> "$GITHUB_OUTPUT"
+      - if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "android-media3-ffmpeg-decoder-v${{ steps.version.outputs.v }}"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370" "cmake;3.22.1" > /dev/null
+      - run: ./setup_ffmpeg.sh
+      - run: ./gradlew publishReleasePublicationToMavenRepository
+      # Google Play: 64-bit libraries must support 16 KB pages (https://developer.android.com/guide/practices/page-sizes).
+      # Fail when a LOAD segment of a 64-bit .so in the AAR is aligned to less than 16 KB (0x4000). The rule is for
+      # 64-bit only; NDK r28+ keeps 4 KB for armeabi-v7a.
+      - name: Check 16 KB ELF alignment
+        run: |
+          D=$(mktemp -d)
+          unzip -q -o m2/com/mstfcck/player/libs/media3-ffmpeg-decoder/*/*.aar 'jni/*' -d "$D"
+          ok=1
+          for so in "$D"/jni/arm64-v8a/*.so; do
+            for a in $(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }'); do
+              echo "${so#$D/} LOAD align $a"
+              [ $((a)) -ge 16384 ] || ok=0
+            done
+          done
+          [ $ok = 1 ]
+      # Play Console finds the symbols of a library by its build ID. The library in the AAR has no symbols.
+      - name: Check native symbols
+        run: |
+          D=$(mktemp -d)
+          M=$(echo m2/com/mstfcck/player/libs/media3-ffmpeg-decoder/*-lgpl.*)
+          unzip -q "$M"/*.aar 'jni/*' -d "$D"
+          unzip -q "$M"/*-native-symbols.zip -d "$D/symbols"
+          build_id() { readelf -n "$1" | sed -n 's/^ *Build ID: //p'; }
+          for abi in armeabi-v7a arm64-v8a; do
+            so="$D/jni/$abi/libffmpegJNI.so" sym="$D/symbols/$abi/libffmpegJNI.so.sym"
+            readelf -SW "$sym" | grep -q ' \.symtab '
+            ! readelf -SW "$so" | grep -q ' \.symtab ' || { echo "$so still has symbols"; exit 1; }
+            [ -n "$(build_id "$so")" ] && [ "$(build_id "$so")" = "$(build_id "$sym")" ]
+            echo "$abi: build ID $(build_id "$so")"
+          done
+      - name: Assets
+        run: |
+          V=${{ steps.version.outputs.v }}
+          A="$GITHUB_WORKSPACE/assets"
+          FF=src/main/jni/ffmpeg
+          mkdir -p "$A"
+          (cd m2 && zip -qr "$A/media3-ffmpeg-decoder-$V-m2.zip" .)
+          git -C $FF archive --format=tar.gz --prefix="ffmpeg-$(git -C $FF rev-parse HEAD)/" -o "$A/ffmpeg-$(git -C $FF rev-parse --short HEAD)-source.tar.gz" HEAD
+          git archive --format=tar.gz --prefix="android-media3-ffmpeg-decoder-$V/" -o "$A/android-media3-ffmpeg-decoder-$V-source.tar.gz" HEAD .
+          (cd "$A" && sha256sum *.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$GITHUB_WORKSPACE"/assets/* --title "$GITHUB_REF_NAME" --notes "Media3 FFmpeg audio decoder ${{ steps.version.outputs.v }}. See android/media3-ffmpeg-decoder/README.md and CHANGELOG.md."
+      - if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: assets
+          retention-days: 7
