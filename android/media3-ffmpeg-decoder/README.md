@@ -1,6 +1,6 @@
 # android/media3-ffmpeg-decoder
 
-The Media3 FFmpeg audio decoder. ExoPlayer in the Frosthour app decodes AC-3 and E-AC-3 with it when the TV has no decoder for them and the audio output takes only PCM (for example a Bluetooth speaker). Maven coordinates: `com.mstfcck.player.libs:media3-ffmpeg-decoder:<version>` (version scheme: [README.md](../../README.md#versions)).
+The Media3 FFmpeg audio decoder. ExoPlayer in the Frosthour app decodes AC-3, E-AC-3 and MPEG audio (MP2, and MP1 and MP3) with it when the TV has no decoder for them. For AC-3 and E-AC-3 the audio output must also take only PCM (for example a Bluetooth speaker). Maven coordinates: `com.mstfcck.player.libs:media3-ffmpeg-decoder:<version>` (version scheme: [README.md](../../README.md#versions)).
 
 ## Source
 
@@ -29,8 +29,10 @@ The library in the AAR is stripped. Its function names are in `media3-ffmpeg-dec
 - Patents (checked on 2026-11-18 in public sources, not legal advice):
   - AC-3: Fedora added the a52dec AC-3 decoder in 2017 because "the last standards essential patent" had expired ([Fedora legal list](https://lists.fedorahosted.org/archives/list/legal@lists.fedoraproject.org/thread/PBHKI2U5MKMWMWELKKH5NQ5FMFP4LCSM/)). That review covered a52dec, not FFmpeg.
   - E-AC-3: [US7516064B2](https://patents.google.com/patent/US7516064B2/en) (Dolby) is "Expired - Lifetime" since 2026-01-30. [Phoronix](https://www.phoronix.com/news/Dolby-Digital-Plus-E-AC3-2026) reports it as possibly the last E-AC-3 patent. Fedora Legal has not confirmed this.
-  - Not checked: patents outside the US, and the full patent family.
-  - libVLC (../libvlc) ships the same FFmpeg ac3 and eac3 decoders.
+  - Not checked for AC-3 and E-AC-3: patents outside the US, and the full patent family.
+  - MP1, MP2 and MP3 (checked on 2026-12-31). Both licence programmes ended: [Sisvel](https://www.sisvel.com/licensing-programmes/legacy-programs/mpeg-audio/) (Philips, TDF, IRT, BRW) writes "The Audio MPEG licensing programme is no longer active", and [Technicolor and Fraunhofer](https://www.iis.fraunhofer.de/en/ff/amm/consumer-electronics/mp3.html) ended theirs on 2017-04-23, when "the last of the core mp3 patents" of it [expired](https://www.audioblog.iis.fraunhofer.com/mp3-software-patents-licenses). Google Patents shows each US patent of the two programmes that we opened as expired; the last ones on 2017-04-09 ([US5960037A](https://patents.google.com/patent/US5960037A/en)) and 2017-04-16 ([US6009399A](https://patents.google.com/patent/US6009399A/en)).
+  - MP1, MP2 and MP3, not certain: Fraunhofer writes that some implementation-specific patents can still exist. The full list of patents outside the US was not checked.
+  - libVLC (../libvlc) ships FFmpeg decoders for the same formats: ac3, eac3, mp1float, mp2float and mp3float.
 - Do not use the "Dolby" name or logo in the app or the store listing (trademark). Use the codec names AC-3 and E-AC-3.
 
 ## Licence texts

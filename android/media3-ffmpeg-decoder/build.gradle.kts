@@ -80,7 +80,7 @@ publishing {
             groupId = "com.mstfcck.player.libs"
             artifactId = "media3-ffmpeg-decoder"
             // <Media3 version>-lgpl.<n> (README.md, Versions). The release tag is android-media3-ffmpeg-decoder-v<version>.
-            version = "1.11.1-lgpl.5"
+            version = "1.11.1-lgpl.6"
             afterEvaluate { from(components["release"]) }
             artifact(nativeSymbols)
             // Both licences apply: FFmpeg is linked into libffmpegJNI.so, the Java and JNI files come from Media3 (README.md).

@@ -10,7 +10,8 @@ NDK_VERSION=30.0.16248370
 # Must not be greater than minSdk.
 ANDROID_ABI=24
 # LGPL only: build_ffmpeg.sh never sets --enable-gpl or --enable-nonfree.
-ENABLED_DECODERS=(ac3 eac3)
+# mp3 decodes MPEG audio layers I, II and III: Media3 asks for it for MP2 too (FfmpegLibrary.getCodecName).
+ENABLED_DECODERS=(ac3 eac3 mp3)
 
 JNI="$(cd "$(dirname "$0")/src/main/jni" && pwd)"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"

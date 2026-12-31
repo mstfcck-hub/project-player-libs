@@ -1,4 +1,4 @@
-# android/media3-ffmpeg-decoder: the Media3 FFmpeg audio decoder (FFmpeg LGPL, AC-3 and E-AC-3).
+# android/media3-ffmpeg-decoder: the Media3 FFmpeg audio decoder (FFmpeg LGPL; AC-3, E-AC-3 and MPEG audio).
 # Tag android-media3-ffmpeg-decoder-v<version>: release with the Maven repository (zip), the source archives and
 # SHA256SUMS. Push to a branch: the same build, as a check only. Manual run: the release files also stay as a workflow artifact.
 name: android-media3-ffmpeg-decoder
@@ -52,6 +52,16 @@ jobs:
             done
           done
           [ $ok = 1 ]
+      # FFmpeg configure only warns about a decoder that it does not know, so check what is in the library.
+      - name: Check decoders
+        run: |
+          D=$(mktemp -d)
+          unzip -q m2/com/mstfcck/player/libs/media3-ffmpeg-decoder/*-lgpl.*/*-native-symbols.zip -d "$D"
+          for abi in armeabi-v7a arm64-v8a; do
+            for decoder in ac3 eac3 mp3; do
+              readelf -sW "$D/$abi/libffmpegJNI.so.sym" | grep -q " ff_${decoder}_decoder$" || { echo "$abi has no $decoder decoder"; exit 1; }
+            done
+          done
       # Play Console finds the symbols of a library by its build ID. The library in the AAR has no symbols.
       - name: Check native symbols
         run: |

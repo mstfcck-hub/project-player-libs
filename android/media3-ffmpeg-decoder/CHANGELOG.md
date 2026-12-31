@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 1.11.1-lgpl.6
+
+- New FFmpeg decoder `mp3`. It decodes MPEG audio layers I, II and III. Media3 uses this name for MP2 too, so ExoPlayer plays MP2 channels on a TV without an MP2 decoder.
+- The workflow checks that each `libffmpegJNI.so` has the three decoders.
+- Same FFmpeg commit, Media3 files, NDK and flags.
+
 ## 1.11.1-lgpl.5
 
 - The release has the function names of `libffmpegJNI.so`: `media3-ffmpeg-decoder-<version>-native-symbols.zip` beside the AAR in the Maven repository. Play Console needs them to show a readable native crash.
