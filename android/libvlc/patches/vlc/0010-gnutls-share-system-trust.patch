@@ -1,0 +1,171 @@
+Subject: gnutls: client sessions share the system trust list
+
+Why: VLC makes new TLS credentials for each HTTPS connection and loads all
+certificates of the system each time. On the test TV one load of 135
+files takes about 97 ms (median of 86 loads, 80 to 235 ms), and an HLS
+stream opens 2 to 4 connections before the first picture (2026-12-27).
+
+Fix: all open client credentials with the default trust settings share one
+list. It is counted: the last one frees it, so a later connection reads the
+certificates of the system again. A load that failed is not shared. With
+--gnutls-dir-trust or without --gnutls-system-trust nothing is shared.
+GnuTLS allows it: "Read-only access to objects, for example the credentials
+holding structures, is also thread-safe" (GnuTLS 3.8.13, doc/cha-gtls-app.texi,
+Thread safety). The checks of the certificate and of the host name do not
+change.
+
+Tested with VLC 3.0.x on Linux (2026-12-27): HLS with separate audio, 3
+connections: 1 load, before 3. 8 threads with 200 opens: 1 load, before 334;
+all streams with an unknown CA (67) or a wrong host name (66) are refused,
+as before.
+
+Upstream: 3.0.x and master load the list for each connection (2026-12-27).
+
+Remove when VLC shares the client credentials between connections.
+---
+diff --git a/modules/misc/gnutls.c b/modules/misc/gnutls.c
+--- a/modules/misc/gnutls.c
++++ b/modules/misc/gnutls.c
+@@ -548,49 +548,114 @@
+     return -1;
+ }
+ 
++/* Modified on 2026-12-27 by the Frosthour project (project-player-libs,
++ * patches/vlc/0010): client sessions share the system trust list. */
++
+ /**
+- * Initializes a client-side TLS credentials.
++ * Client credentials with the system trust list only.
++ * To load the list is slow (100 ms for 135 files on a TV) and HLS opens many
++ * connections, so all open client credentials share one copy. The last one
++ * frees it, so a later connection reads the certificates of the system again.
++ * GnuTLS allows that sessions of different threads read the same credentials.
+  */
+-static int OpenClient (vlc_tls_creds_t *crd)
++static vlc_mutex_t system_trust_lock = VLC_STATIC_MUTEX;
++static gnutls_certificate_credentials_t system_trust = NULL;
++static unsigned system_trust_refs = 0;
++
++/**
++ * Makes client credentials.
++ * \param dir extra directory of trusted certificates, or NULL
++ * \return 0 if all trusted certificates were loaded, a GnuTLS error if not.
++ *         *px509 is NULL if there are no credentials at all.
++ */
++static int LoadClientCredentials (vlc_tls_creds_t *crd, bool system,
++                                  const char *dir,
++                                  gnutls_certificate_credentials_t *px509)
+ {
+     gnutls_certificate_credentials_t x509;
++    int ret = 0;
+ 
+-    if (gnutls_Init (VLC_OBJECT(crd)))
+-        return VLC_EGENERIC;
++    *px509 = NULL;
+ 
+     int val = gnutls_certificate_allocate_credentials (&x509);
+     if (val != 0)
+     {
+         msg_Err (crd, "cannot allocate credentials: %s",
+                  gnutls_strerror (val));
+-        return VLC_EGENERIC;
++        return val;
+     }
+ 
+-    if (var_InheritBool(crd, "gnutls-system-trust"))
++    if (system)
+     {
+         val = gnutls_certificate_set_x509_system_trust(x509);
+         if (val < 0)
++        {
+             msg_Err(crd, "cannot load trusted Certificate Authorities "
+                     "from %s: %s", "system", gnutls_strerror(val));
++            ret = val;
++        }
+         else
+             msg_Dbg(crd, "loaded %d trusted CAs from %s", val, "system");
+     }
+ 
+-    char *dir = var_InheritString(crd, "gnutls-dir-trust");
+     if (dir != NULL)
+     {
+         val = gnutls_certificate_set_x509_trust_dir(x509, dir,
+                                                     GNUTLS_X509_FMT_PEM);
+         if (val < 0)
++        {
+             msg_Err(crd, "cannot load trusted Certificate Authorities "
+                     "from %s: %s", dir, gnutls_strerror(val));
++            ret = val;
++        }
+         else
+             msg_Dbg(crd, "loaded %d trusted CAs from %s", val, dir);
+-        free(dir);
+     }
+ 
+     gnutls_certificate_set_verify_flags (x509,
+                                          GNUTLS_VERIFY_ALLOW_X509_V1_CA_CRT);
++    *px509 = x509;
++    return ret;
++}
++
++/**
++ * Initializes a client-side TLS credentials.
++ */
++
++static int OpenClient (vlc_tls_creds_t *crd)
++{
++    gnutls_certificate_credentials_t x509;
++
++    if (gnutls_Init (VLC_OBJECT(crd)))
++        return VLC_EGENERIC;
++
++    bool system = var_InheritBool(crd, "gnutls-system-trust");
++    char *dir = var_InheritString(crd, "gnutls-dir-trust");
++
++    if (system && dir == NULL)
++    {
++        /* The lock is held during the load: a second connection waits for
++         * the list and does not load it too. */
++        vlc_mutex_lock(&system_trust_lock);
++        if (system_trust_refs > 0)
++        {
++            x509 = system_trust;
++            system_trust_refs++;
++        }
++        else if (LoadClientCredentials(crd, true, NULL, &x509) == 0)
++        {
++            system_trust = x509;
++            system_trust_refs = 1;
++        }
++        /* else: do not share an incomplete list */
++        vlc_mutex_unlock(&system_trust_lock);
++    }
++    else
++        LoadClientCredentials(crd, system, dir, &x509);
++    free(dir);
++
++    if (x509 == NULL)
++        return VLC_EGENERIC;
+ 
+     crd->sys = x509;
+     crd->open = gnutls_ClientSessionOpen;
+@@ -603,7 +668,18 @@
+ {
+     gnutls_certificate_credentials_t x509 = crd->sys;
+ 
+-    gnutls_certificate_free_credentials (x509);
++    vlc_mutex_lock(&system_trust_lock);
++    if (x509 == system_trust)
++    {
++        if (--system_trust_refs > 0)
++            x509 = NULL;
++        else
++            system_trust = NULL;
++    }
++    vlc_mutex_unlock(&system_trust_lock);
++
++    if (x509 != NULL)
++        gnutls_certificate_free_credentials (x509);
+ }
+ 
+ #ifdef ENABLE_SOUT

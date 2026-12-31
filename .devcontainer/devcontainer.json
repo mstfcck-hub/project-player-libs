@@ -1,0 +1,47 @@
+// Dev container for project-player-libs. Reference: https://containers.dev/implementors/json_reference/
+{
+  "name": "project-player-libs",
+  // JDK 21, Android SDK, NDK and CMake, linux/amd64 (see Dockerfile).
+  "build": { "dockerfile": "Dockerfile", "options": ["--platform=linux/amd64"] },
+  // Hostname = folder name: Claude Code Remote Control shows the hostname as the machine name in the Claude app.
+  "runArgs": ["--platform=linux/amd64", "--hostname=${localWorkspaceFolderBasename}"],
+
+  "features": {
+    // GitHub CLI: git push and gh (pull requests). See git-setup.sh.
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    // Docker CLI on the Docker of the host, for android/libvlc/setup_libvlc.sh.
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+
+  // Claude Code and GitHub CLI logins, kept in volumes.
+  // Gradle cache of this project: kept when the container is built again, so a build does not start cold.
+  "mounts": [
+    "source=claude-code-config,target=/home/vscode/.claude,type=volume",
+    "source=gh-config,target=/home/vscode/.config/gh,type=volume",
+    "source=project-player-libs-gradle,target=/home/vscode/.gradle,type=volume"
+  ],
+  // The workspace path on the host and in the container: android/libvlc/setup_libvlc.sh maps its `docker run -v` path
+  // with them, because the Docker of the host resolves that path on the host.
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}",
+    "CONTAINER_WORKSPACE_FOLDER": "${containerWorkspaceFolder}"
+  },
+  // A new volume belongs to root; give it to the container user. Claude Code from the official native installer.
+  // The Android SDK too, so AGP can download a missing package: devcontainer changes the vscode uid to the host
+  // user's uid at start, so a chown in the Dockerfile does not hold.
+  // Gradle daemon idle timeout 15 min (default 3 h) in the user gradle.properties: an idle daemon
+  // holds several GB of RAM. The next build after that starts a new daemon (some seconds slower).
+  "postCreateCommand": "sudo chown vscode:vscode /home/vscode/.claude /home/vscode/.config/gh /home/vscode/.gradle && sudo chown -R vscode:vscode /opt/android-sdk && (grep -qs '^org.gradle.daemon.idletimeout=' /home/vscode/.gradle/gradle.properties || echo 'org.gradle.daemon.idletimeout=900000' >> /home/vscode/.gradle/gradle.properties) && curl -fsSL https://claude.ai/install.sh | bash",
+  // On every start: git uses the gh login (if there is one) and commits as that GitHub user.
+  "postStartCommand": ".devcontainer/git-setup.sh",
+  "remoteEnv": { "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin" },
+
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code"]
+    }
+  },
+
+  "remoteUser": "vscode"
+}

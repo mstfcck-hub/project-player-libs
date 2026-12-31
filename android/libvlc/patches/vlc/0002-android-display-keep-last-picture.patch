@@ -1,0 +1,48 @@
+Subject: VLC android_display: keep the last picture of an opaque surface
+
+Why: with a video layout listener and a subtitles surface, libVLC 3 uses
+the android-opaque vout: MediaCodec renders to the SurfaceView, and the
+picture goes to a hardware overlay. The other path, gles2, draws each
+picture with OpenGL ES, and SurfaceFlinger composites the video layer on
+the GPU (CLIENT composition, seen in dumpsys SurfaceFlinger on the test
+TV), which delays the UI frames. But Close() of the
+opaque vout clears the surface to black (ClearSurface), and libVLC closes
+the vout on each stop(), so every channel change showed a black screen. The app must never show a black screen on a channel
+change.
+
+Fix: Close() does not clear an opaque surface. The last picture stays until
+the next decoder renders to the surface, as with MediaCodec in Media3.
+A non-opaque (software) surface is still cleared.
+
+Upstream: VLC 3.0.x and libVLC 4 clear the surface on Close (VLC for
+Android shows black between two media).
+
+Remove when libVLC can keep the last picture by an option.
+
+Changed file carries a notice (LGPL 2.1 section 2a).
+---
+--- a/modules/video_output/android/display.c
++++ b/modules/video_output/android/display.c
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright (C) 2014 VLC authors and VideoLAN
+  *
++ * Modified on 2026-12-11 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0002-android-display-keep-last-picture.patch):
++ * Close() keeps the last picture on an opaque (MediaCodec) surface.
++ *
+  * Authors: Thomas Guillem <thomas@gllm.fr>
+  *          Felix Abecassis <felix.abecassis@gmail.com>
+  *          Ming Hu <tewilove@gmail.com>
+@@ -824,7 +828,10 @@
+ 
+     if (sys->p_window)
+     {
+-        if (sys->b_displayed)
++        /* An opaque surface keeps the last decoded picture until the next
++         * decoder renders to it, as with MediaCodec in other players: no black
++         * picture between two inputs. */
++        if (sys->b_displayed && !sys->p_window->b_opaque)
+             ClearSurface(vd);
+         if (!sys->p_window->b_opaque && !sys->p_window->b_use_priv)
+             sys->anw->setBuffersGeometry(sys->p_window->p_surface, 0, 0, 0);

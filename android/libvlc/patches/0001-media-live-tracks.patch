@@ -1,0 +1,72 @@
+Subject: libvlcjni Media: read the tracks from libVLC on each call
+
+Why: Media.getTracks() kept the first track list it read (mNativeTracks), and
+only postParse() cleared it. ParsedChanged does not come during playback, so a
+list that was read before the decoder knew the video format kept width 0 for
+the whole stream. libVLC itself updates the track (src/input/es_out.c:
+EsOutUpdateInfo -> input_item_UpdateTracksInfo). Seen on the test TV: cached
+0x0 while libVLC had 1280x720 25 fps.
+
+Upstream: libvlcjni master (libVLC 4) has no cache: Media.getTracks() and
+Media.getTracks(int) call nativeGetTracks() on each call, and MediaPlayer reads
+the live list (libvlc_media_player_get_tracklist). This patch does the same
+for libvlcjni-3.x and makes getTracks() public, as in master.
+
+Remove when we move to a stable libVLC 4.
+
+Changed file carries a notice (LGPL 2.1 section 2a).
+---
+--- a/libvlc/src/org/videolan/libvlc/Media.java
++++ b/libvlc/src/org/videolan/libvlc/Media.java
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright © 2015 VLC authors, VideoLAN and VideoLabs
+  *
++ * Modified on 2026-11-20 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/0001-media-live-tracks.patch): getTracks() reads the
++ * tracks from libVLC on each call and is public.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -109,7 +113,6 @@
+     private MediaList mSubItems = null;
+     private int mParseStatus = PARSE_STATUS_INIT;
+     private final String mNativeMetas[] = new String[Meta.MAX];
+-    private Track mNativeTracks[] = null;
+     private long mDuration = -1;
+     private int mState = -1;
+     private int mType = -1;
+@@ -278,7 +281,6 @@
+             return;
+         mParseStatus &= ~PARSE_STATUS_PARSING;
+         mParseStatus |= PARSE_STATUS_PARSED;
+-        mNativeTracks = null;
+         mDuration = -1;
+         mState = -1;
+         mType = -1;
+@@ -376,18 +378,16 @@
+         }
+     }
+ 
+-    private Track[] getTracks() {
++    /**
++     * Get the tracks of the media, read from libVLC on each call. libVLC updates a track when the decoder knows its
++     * format (for example the video size), so a cached list can stay empty during playback.
++     */
++    public Track[] getTracks() {
+         synchronized (this) {
+-            if (mNativeTracks != null)
+-                return mNativeTracks;
+             if (isReleased())
+                 return null;
+         }
+-        final Track[] tracks = nativeGetTracks();
+-        synchronized (this) {
+-            mNativeTracks = tracks;
+-            return mNativeTracks;
+-        }
++        return nativeGetTracks();
+     }
+ 
+     /**

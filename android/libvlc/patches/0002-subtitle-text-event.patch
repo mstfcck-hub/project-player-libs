@@ -1,0 +1,97 @@
+Subject: libvlcjni MediaPlayer: the SubtitleText event
+
+Why: our VLC patch vlc/0003-subtitle-text-event.patch adds the libVLC event
+libvlc_MediaPlayerSubtitleText with the text of the text subtitles on screen.
+The app draws that text in the system caption style.
+
+Fix: libvlcjni listens to the event and gives it to Java as
+MediaPlayer.Event.SubtitleText (0x11f), with the text in
+Event.getSubtitleText(), as it does for RecordChanged.
+
+Upstream: no such event in libvlcjni-3.x or master.
+
+Remove together with vlc/0003-subtitle-text-event.patch.
+
+Changed files carry a notice (LGPL 2.1 section 2a).
+---
+diff --git a/libvlc/jni/libvlcjni-mediaplayer.c b/libvlc/jni/libvlcjni-mediaplayer.c
+index 382efb3..1f8dc60 100644
+--- a/libvlc/jni/libvlcjni-mediaplayer.c
++++ b/libvlc/jni/libvlcjni-mediaplayer.c
+@@ -5,6 +5,10 @@
+  *
+  * Authors:     Jean-Baptiste Kempf
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/0002-subtitle-text-event.patch):
++ * the SubtitleText event.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -57,6 +61,9 @@ static const libvlc_event_type_t mp_events[] = {
+     libvlc_MediaPlayerLengthChanged,
+ #ifdef LIBVLC_MEDIA_PLAYER_HAS_RECORDING
+     libvlc_MediaPlayerRecordChanged,
++#endif
++#ifdef LIBVLC_MEDIA_PLAYER_HAS_SUBTITLE_TEXT
++    libvlc_MediaPlayerSubtitleText,
+ #endif
+     -1,
+ };
+@@ -142,6 +149,11 @@ MediaPlayer_event_cb(vlcjni_object *p_obj, const libvlc_event_t *p_ev,
+             p_java_event->arg1 = p_ev->u.media_player_record_changed.recording;
+             p_java_event->argc1 = p_ev->u.media_player_record_changed.file_path;
+             break;
++#endif
++#ifdef LIBVLC_MEDIA_PLAYER_HAS_SUBTITLE_TEXT
++        case libvlc_MediaPlayerSubtitleText:
++            p_java_event->argc1 = p_ev->u.media_player_subtitle_text.text;
++            break;
+ #endif
+     }
+     p_java_event->type = p_ev->type;
+diff --git a/libvlc/src/org/videolan/libvlc/MediaPlayer.java b/libvlc/src/org/videolan/libvlc/MediaPlayer.java
+index aa1519a..970c4eb 100644
+--- a/libvlc/src/org/videolan/libvlc/MediaPlayer.java
++++ b/libvlc/src/org/videolan/libvlc/MediaPlayer.java
+@@ -5,6 +5,10 @@
+  *
+  * Authors  Jean-Baptiste Kempf <jb@videolan.org>
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/0002-subtitle-text-event.patch):
++ * Event.SubtitleText and Event.getSubtitleText().
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -95,6 +99,8 @@ public class MediaPlayer extends VLCObject<MediaPlayer.Event> {
+ //        public static final int AudioDevice         = 0x11c;
+ //        public static final int ChapterChanged      = 0x11d;
+         public static final int RecordChanged       = 0x11e;
++        /** The text subtitles on screen changed (Frosthour VLC patch 0003). */
++        public static final int SubtitleText        = 0x11f;
+ 
+         protected Event(int type) {
+             super(type);
+@@ -151,6 +157,11 @@ public class MediaPlayer extends VLCObject<MediaPlayer.Event> {
+         public String getRecordPath() {
+             return args1;
+         }
++        /** The text subtitles on screen, lines split by '\n'; "" when none. */
++        @Nullable
++        public String getSubtitleText() {
++            return args1;
++        }
+     }
+ 
+     public interface EventListener extends AbstractVLCEvent.Listener<MediaPlayer.Event> {}
+@@ -1446,6 +1457,7 @@ public class MediaPlayer extends VLCObject<MediaPlayer.Event> {
+             case Event.PausableChanged:
+                 return new Event(eventType, arg1);
+             case Event.RecordChanged:
++            case Event.SubtitleText:
+                 return new Event(eventType, arg1, args1);
+         }
+         return null;

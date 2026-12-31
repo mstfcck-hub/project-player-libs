@@ -1,0 +1,378 @@
+Why: closing an HLS stream waited for the network.
+PlaylistManager::stop() needs the lock that its thread keeps while
+it waits for a playlist or a segment, and then joins that thread. The
+Downloader destructor joins the thread that reads from the network. That
+thread had no interrupt context, so nothing ended a read that waits for a
+late server. The input thread can wait for the same locks before the close
+starts, for example while the first segment is late. On the test TV a
+playlist or a segment that came 4 s late made libvlc_media_player_stop take
+up to 3.5 s.
+
+Fix:
+- Each Downloader has an interrupt context (vlc_interrupt.h), as the input
+  thread has (src/input/input.c). Connect, TLS handshake and read
+  (src/network/tls.c) and the HTTP/2 streams (modules/access/http/h2conn.c)
+  already end when it is killed.
+- PlaylistManager::stop() kills it before it takes the lock. All chunks go
+  through the Downloader, so its thread gets an answer at once.
+- input_Stop() kills the context of the input thread. While that thread is
+  in the demux or control callback, this also kills the Downloaders.
+- After that a queued chunk fails without a request.
+- connmgr.c: after a killed request on a kept connection, no new connection
+  (it would start with a DNS request).
+- h2conn.c: a kill woke only one wait of the thread. Now the next waits end
+  too.
+- Only closing uses it. A seek and a change of quality do not change.
+
+Limits: a DNS request that already runs still ends by itself
+(vlc_getaddrinfo_i11e has no interruptible version on Android). Work that is
+not a network read (decoders, demuxing) takes the time it took before.
+
+Upstream: 3.0.x and master join without an interrupt (2026-12-30).
+
+Remove when the pinned VLC commit ends the reads of the adaptive demuxer on
+close.
+Changed files carry a notice (LGPL 2.1 section 2a).
+---
+diff --git a/modules/access/http/connmgr.c b/modules/access/http/connmgr.c
+index 11229f8..10bd6ab 100644
+--- a/modules/access/http/connmgr.c
++++ b/modules/access/http/connmgr.c
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright © 2015 Rémi Denis-Courmont
+  *
++ * Modified on 2026-12-31 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * a killed request does not open a new connection.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -24,6 +28,7 @@
+ 
+ #include <assert.h>
+ #include <vlc_common.h>
++#include <vlc_interrupt.h>
+ #include <vlc_network.h>
+ #include <vlc_tls.h>
+ #include <vlc_url.h>
+@@ -163,6 +168,8 @@ static struct vlc_http_msg *vlc_https_request(struct vlc_http_mgr *mgr,
+     struct vlc_http_msg *resp = vlc_http_mgr_reuse(mgr, host, port, req);
+     if (resp != NULL)
+         return resp; /* existing connection reused */
++    if (vlc_killed())
++        return NULL; /* no new connection for a caller that ends */
+ 
+     char *proxy = vlc_http_proxy_find(host, port, true);
+     if (proxy != NULL)
+@@ -212,6 +219,8 @@ static struct vlc_http_msg *vlc_http_request(struct vlc_http_mgr *mgr,
+     struct vlc_http_msg *resp = vlc_http_mgr_reuse(mgr, host, port, req);
+     if (resp != NULL)
+         return resp;
++    if (vlc_killed())
++        return NULL; /* no new connection for a caller that ends */
+ 
+     struct vlc_http_conn *conn;
+     struct vlc_http_stream *stream;
+diff --git a/modules/access/http/h2conn.c b/modules/access/http/h2conn.c
+index 4ea402e..3af08b2 100644
+--- a/modules/access/http/h2conn.c
++++ b/modules/access/http/h2conn.c
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright (C) 2015 Rémi Denis-Courmont
+  *
++ * Modified on 2026-12-31 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * a killed thread does not wait for a stream.
++ *
+  * This program is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -221,7 +225,8 @@ static void vlc_h2_stream_wake_up(void *data)
+ 
+ static void vlc_h2_stream_lock(struct vlc_h2_stream *s)
+ {
+-    s->interrupted = false;
++    /* A kill wakes only one wait. Each wait after it has to end too. */
++    s->interrupted = vlc_killed();
+     /* When using interrupts, there shall be only one waiter per stream.
+      * Otherwise, there would be no ways to map the interrupt to a thread. */
+     vlc_interrupt_register(vlc_h2_stream_wake_up, s);
+diff --git a/modules/demux/adaptive/PlaylistManager.cpp b/modules/demux/adaptive/PlaylistManager.cpp
+index 3071ba6..9dfa9f7 100644
+--- a/modules/demux/adaptive/PlaylistManager.cpp
++++ b/modules/demux/adaptive/PlaylistManager.cpp
+@@ -4,6 +4,10 @@
+  * Copyright © 2010 - 2011 Klagenfurt University
+  *             2015 VideoLAN and VLC Authors
+  *
++ * Modified on 2026-12-31 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -41,6 +45,7 @@
+ #include <vlc_stream.h>
+ #include <vlc_demux.h>
+ #include <vlc_threads.h>
++#include <vlc_interrupt.h>
+ 
+ #include <algorithm>
+ #include <ctime>
+@@ -192,6 +197,9 @@ void PlaylistManager::stop()
+ {
+     if(b_thread)
+     {
++        /* First: the thread keeps the lock while it waits for a chunk */
++        resources->getConnManager()->abort();
++
+         vlc_mutex_lock(&lock);
+         b_canceled = true;
+         vlc_cond_signal(&waitcond);
+@@ -455,10 +463,43 @@ bool PlaylistManager::reactivateStream(AbstractStream *stream)
+     return stream->reactivate(getResumePosition());
+ }
+ 
++namespace
++{
++    /* The input thread waits here for locks that other threads keep while they
++     * read from the network. input_Stop() kills the interrupt context of the
++     * input thread before it joins it. In this scope that also ends those
++     * reads. No code in this scope waits with an interrupt callback of its own
++     * on the input thread: all reads run on the threads of the Downloader. */
++    class AbortReadsOnKill
++    {
++        public:
++            explicit AbortReadsOnKill(AbstractConnectionManager *connManager)
++            {
++                vlc_interrupt_register(onInterrupt, connManager);
++                /* The callback runs only once for each kill */
++                if(vlc_killed())
++                    connManager->abort();
++            }
++            ~AbortReadsOnKill()
++            {
++                vlc_interrupt_unregister();
++            }
++            AbortReadsOnKill(const AbortReadsOnKill &) = delete;
++            AbortReadsOnKill & operator=(const AbortReadsOnKill &) = delete;
++
++        private:
++            static void onInterrupt(void *opaque)
++            {
++                static_cast<AbstractConnectionManager *>(opaque)->abort();
++            }
++    };
++}
++
+ #define DEMUX_INCREMENT (CLOCK_FREQ / 20)
+ int PlaylistManager::demux_callback(demux_t *p_demux)
+ {
+     PlaylistManager *manager = reinterpret_cast<PlaylistManager *>(p_demux->p_sys);
++    AbortReadsOnKill guard(manager->resources->getConnManager());
+     if(!manager->started() && !manager->start())
+         return VLC_DEMUXER_EOF;
+     return manager->doDemux(DEMUX_INCREMENT);
+@@ -555,6 +596,7 @@ int PlaylistManager::doDemux(int64_t increment)
+ int PlaylistManager::control_callback(demux_t *p_demux, int i_query, va_list args)
+ {
+     PlaylistManager *manager = reinterpret_cast<PlaylistManager *>(p_demux->p_sys);
++    AbortReadsOnKill guard(manager->resources->getConnManager());
+     return manager->doControl(i_query, args);
+ }
+ 
+diff --git a/modules/demux/adaptive/http/Chunk.cpp b/modules/demux/adaptive/http/Chunk.cpp
+index 347ea60..cd8f602 100644
+--- a/modules/demux/adaptive/http/Chunk.cpp
++++ b/modules/demux/adaptive/http/Chunk.cpp
+@@ -7,6 +7,10 @@
+  * Authors: Christopher Mueller <christopher.mueller@itec.uni-klu.ac.at>
+  *          Christian Timmerer  <christian.timmerer@itec.uni-klu.ac.at>
+  *
++ * Modified on 2026-12-30 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -32,6 +36,7 @@
+ 
+ #include <vlc_common.h>
+ #include <vlc_block.h>
++#include <vlc_interrupt.h>
+ 
+ #include <algorithm>
+ 
+@@ -394,7 +399,7 @@ void HTTPChunkBufferedSource::release()
+ void HTTPChunkBufferedSource::bufferize(size_t readsize)
+ {
+     vlc_mutex_lock(&lock);
+-    if(!prepare())
++    if(vlc_killed() || !prepare())
+     {
+         done = true;
+         eof = true;
+diff --git a/modules/demux/adaptive/http/Downloader.cpp b/modules/demux/adaptive/http/Downloader.cpp
+index 74afdbd..1a755a2 100644
+--- a/modules/demux/adaptive/http/Downloader.cpp
++++ b/modules/demux/adaptive/http/Downloader.cpp
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright (C) 2015 - VideoLAN Authors
+  *
++ * Modified on 2026-12-30 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -34,6 +38,7 @@ Downloader::Downloader()
+     vlc_cond_init(&waitcond);
+     vlc_cond_init(&updatedcond);
+     killed = false;
++    interrupt = vlc_interrupt_create();
+     thread_handle_valid = false;
+     current = nullptr;
+     cancel_current = false;
+@@ -53,6 +58,7 @@ bool Downloader::start()
+ 
+ Downloader::~Downloader()
+ {
++    abort();
+     vlc_mutex_lock( &lock );
+     killed = true;
+     vlc_cond_signal(&waitcond);
+@@ -60,9 +66,20 @@ Downloader::~Downloader()
+ 
+     if(thread_handle_valid)
+         vlc_join(thread_handle, nullptr);
++    if(interrupt)
++        vlc_interrupt_destroy(interrupt);
+     vlc_mutex_destroy(&lock);
+     vlc_cond_destroy(&waitcond);
+ }
++
++/* Ends the running read, and lets every later read fail at once. The thread
++ * goes on, so that a reader that waits for a queued chunk gets its answer. */
++void Downloader::abort()
++{
++    if(interrupt)
++        vlc_interrupt_kill(interrupt);
++}
++
+ void Downloader::schedule(HTTPChunkBufferedSource *source)
+ {
+     vlc_mutex_lock(&lock);
+@@ -98,6 +115,7 @@ void * Downloader::downloaderThread(void *opaque)
+ 
+ void Downloader::Run()
+ {
++    vlc_interrupt_set(interrupt);
+     vlc_mutex_lock(&lock);
+     while(1)
+     {
+diff --git a/modules/demux/adaptive/http/Downloader.hpp b/modules/demux/adaptive/http/Downloader.hpp
+index 62adc1c..300546e 100644
+--- a/modules/demux/adaptive/http/Downloader.hpp
++++ b/modules/demux/adaptive/http/Downloader.hpp
+@@ -3,6 +3,10 @@
+  *****************************************************************************
+  * Copyright (C) 2015 - VideoLAN Authors
+  *
++ * Modified on 2026-12-30 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -23,6 +27,7 @@
+ #include "Chunk.h"
+ 
+ #include <vlc_common.h>
++#include <vlc_interrupt.h>
+ #include <list>
+ 
+ namespace adaptive
+@@ -39,6 +44,7 @@ namespace adaptive
+                 bool start();
+                 void schedule(HTTPChunkBufferedSource *);
+                 void cancel(HTTPChunkBufferedSource *);
++                void abort();
+ 
+             private:
+                 static void * downloaderThread(void *);
+@@ -49,6 +55,7 @@ namespace adaptive
+                 vlc_cond_t   updatedcond;
+                 bool         thread_handle_valid;
+                 bool         killed;
++                vlc_interrupt_t *interrupt;
+                 bool         cancel_current;
+                 std::list<HTTPChunkBufferedSource *> chunks;
+                 HTTPChunkBufferedSource *current;
+diff --git a/modules/demux/adaptive/http/HTTPConnectionManager.cpp b/modules/demux/adaptive/http/HTTPConnectionManager.cpp
+index e3e71a6..23703b5 100644
+--- a/modules/demux/adaptive/http/HTTPConnectionManager.cpp
++++ b/modules/demux/adaptive/http/HTTPConnectionManager.cpp
+@@ -7,6 +7,10 @@
+  * Authors: Christopher Mueller <christopher.mueller@itec.uni-klu.ac.at>
+  *          Christian Timmerer  <christian.timmerer@itec.uni-klu.ac.at>
+  *
++ * Modified on 2026-12-30 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -258,6 +262,12 @@ void HTTPConnectionManager::cancel(AbstractChunkSource *source)
+         getDownloadQueue(src)->cancel(src);
+ }
+ 
++void HTTPConnectionManager::abort()
++{
++    downloader->abort();
++    downloaderhp->abort();
++}
++
+ void HTTPConnectionManager::setLocalConnectionsAllowed()
+ {
+     localAllowed = true;
+diff --git a/modules/demux/adaptive/http/HTTPConnectionManager.h b/modules/demux/adaptive/http/HTTPConnectionManager.h
+index 3a41aa2..d2ff4da 100644
+--- a/modules/demux/adaptive/http/HTTPConnectionManager.h
++++ b/modules/demux/adaptive/http/HTTPConnectionManager.h
+@@ -7,6 +7,10 @@
+  * Authors: Christopher Mueller <christopher.mueller@itec.uni-klu.ac.at>
+  *          Christian Timmerer  <christian.timmerer@itec.uni-klu.ac.at>
+  *
++ * Modified on 2026-12-30 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0012-adaptive-stop-without-network-wait.patch):
++ * closing the demuxer ends the network reads that still run.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published
+  * by the Free Software Foundation; either version 2.1 of the License, or
+@@ -60,6 +64,8 @@ namespace adaptive
+ 
+                 virtual void start(AbstractChunkSource *) = 0;
+                 virtual void cancel(AbstractChunkSource *) = 0;
++                /* For closing only: no later read succeeds */
++                virtual void abort() {}
+ 
+                 virtual void updateDownloadRate(const ID &, size_t,
+                                                 mtime_t, mtime_t) override;
+@@ -88,6 +94,7 @@ namespace adaptive
+ 
+                 virtual void start(AbstractChunkSource *)  override;
+                 virtual void cancel(AbstractChunkSource *)  override;
++                virtual void abort()  override;
+                 void         setLocalConnectionsAllowed();
+                 void         addFactory(AbstractConnectionFactory *);
+ 

@@ -1,0 +1,84 @@
+Subject: VLC es_out: a stopped input does not drain its decoders
+
+Why: libvlc_media_player_stop() and a new set_media() stop the input and
+then wait in input_Close() until each decoder thread ends. The stop
+interrupts the read, the demux reports EOF, and MainLoopDemux() calls
+es_out_Eos(): ES_OUT_SET_EOS calls input_DecoderDrain() for each decoder.
+(End() then sets ES_OUT_MODE_NONE, which deletes the decoders; EsOutDel()
+has the same drain for an ES that a demux deletes.) When the decoder FIFO
+is empty at that
+moment (typical for a live stream, which arrives in real time), the
+decoder thread passes a NULL block and then calls
+aout_DecFlush(aout, true) with cancellation off. The Android audiotrack
+output drains by waiting until its 2 s circular buffer is played
+(modules/audio_output/audiotrack.c Flush() with b_wait). So
+input_DecoderDelete() waits up to 2 s in vlc_join(). On the test TV
+(Chromecast with Google TV 4K) 8 of 14 stops of a live TS stream took
+1.92 to 1.99 s; a stop with a full decoder FIFO (archive stream) took
+73 to 124 ms. A simpleperf off-CPU record, mapped to the 3.7.8-lgpl.1
+armeabi-v7a libvlc.so, showed the audio decoder thread in
+vlc_cond_wait <- audiotrack Flush (+2dfbec) <- aout_DecFlush (+2b8108)
+<- DecoderThread, at the aout_DecFlush(aout, true) call after a NULL
+block (+2c2758).
+
+Fix: ES_OUT_SET_EOS and EsOutDel() request a drain only while the input
+is not stopped. A stopped input deletes its decoders at once, and the
+cancelled decoder thread ends at its next vlc_testcancel(). The end of a
+file that plays to its end still drains, because that input is not
+stopped. A stop that comes while a drain already runs still waits.
+
+Upstream: VLC 3.0.x has the same code (es_out.c on branch 3.0.x,
+checked 2026-12-12). libVLC 4 drains the audio output without blocking
+(vlc_aout_stream_Drain(), src/input/decoder.c on master).
+
+Remove when we move to a stable libVLC 4.
+
+Changed file carries a notice (LGPL 2.1 section 2a).
+---
+--- a/src/input/es_out.c
++++ b/src/input/es_out.c
+@@ -4,6 +4,10 @@
+  * Copyright (C) 2003-2004 VLC authors and VideoLAN
+  * $Id$
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0001-es-out-no-drain-on-stop.patch): a stopped
++ * input does not ask its decoders to drain.
++ *
+  * Authors: Laurent Aimar <fenrir@via.ecp.fr>
+  *          Jean-Paul Saman <jpsaman #_at_# m2x dot nl>
+  *
+@@ -2179,7 +2183,11 @@
+     es_out_es_props_t *p_esprops = GetPropsByCat( p_sys, es->fmt.i_cat );
+ 
+     /* We don't try to reselect */
+-    if( es->p_dec )
++    /* A stopped input deletes its ES at once. A drain request makes the
++     * decoder thread drain the audio output with cancellation off, and the
++     * Android audiotrack output then plays up to 2 s of audio before
++     * input_DecoderDelete() can join the thread. */
++    if( es->p_dec && !input_Stopped( p_sys->p_input ) )
+     {   /* FIXME: This might hold the ES output caller (i.e. the demux), and
+          * the corresponding thread (typically the input thread), for a little
+          * bit too long if the ES is deleted in the middle of a stream. */
+@@ -2193,6 +2201,9 @@
+              * a problem when another codec of the same type is created (mainly video) */
+             msleep( 20*1000 );
+         }
++    }
++    if( es->p_dec )
++    {
+         EsUnselect( out, es, es->p_pgrm == p_sys->p_pgrm );
+     }
+ 
+@@ -2910,6 +2921,10 @@
+     }
+     case ES_OUT_SET_EOS:
+     {
++        /* A stop interrupts the access, and the demux then reports EOF: do
++         * not drain (see EsOutDel). */
++        if (input_Stopped(p_sys->p_input))
++            return VLC_SUCCESS;
+         for (int i = 0; i < p_sys->i_es; i++) {
+             es_out_id_t *id = p_sys->es[i];
+             if (id->p_dec != NULL)

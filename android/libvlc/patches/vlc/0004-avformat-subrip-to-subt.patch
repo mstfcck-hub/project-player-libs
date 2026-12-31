@@ -1,0 +1,57 @@
+Subject: VLC: map the FFmpeg SubRip codec to VLC text subtitles
+
+Why: when an HTTP server sends an MKV file without byte ranges, the VLC mkv
+demux fails and VLC opens the stream with avformat. avformat gives SRT
+subtitle tracks as AV_CODEC_ID_SUBRIP. VLC 3.0.x has no mapping for it
+(modules/codec/avcodec/fourcc.c, "ffmpeg only: AV_CODEC_ID_SUBRIP"), so the
+track gets codec "undf", no spu decoder opens and no text shows.
+
+Fix: map AV_CODEC_ID_SUBRIP to VLC_CODEC_SUBT. The avformat demux then gives
+the track to the VLC text decoder (subsdec, which takes VLC_CODEC_SUBT). An
+avformat SubRip packet holds the cue text only, and the demux sets the block
+length from the packet duration (modules/demux/avformat/demux.c), which is
+the input that subsdec expects. The entry comes after AV_CODEC_ID_TEXT, so
+the reverse lookup (GetFfmpegCodec) of VLC_CODEC_SUBT still gives
+AV_CODEC_ID_TEXT. The avcodec subtitle decoder refuses codecs other than PGS,
+XSUB and DVB (modules/codec/avcodec/subtitle.c), so it does not take the
+track.
+
+Upstream: VLC 3.0.x and master (2026-12-13) still have the comment and no
+mapping.
+
+Remove when VLC maps AV_CODEC_ID_SUBRIP.
+
+Changed files carry a notice (LGPL 2.1 section 2a).
+---
+diff --git a/modules/codec/avcodec/fourcc.c b/modules/codec/avcodec/fourcc.c
+index 1e5ac23..f6a59ed 100644
+--- a/modules/codec/avcodec/fourcc.c
++++ b/modules/codec/avcodec/fourcc.c
+@@ -7,6 +7,10 @@
+  * Authors: Laurent Aimar <fenrir@via.ecp.fr>
+  *          Gildas Bazin <gbazin@videolan.org>
+  *
++ * Modified on 2026-12-13 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0004-avformat-subrip-to-subt.patch):
++ * AV_CODEC_ID_SUBRIP maps to VLC_CODEC_SUBT.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -483,6 +487,8 @@ static const struct vlc_avcodec_fourcc spu_codecs[] =
+     { VLC_CODEC_SPU, AV_CODEC_ID_DVD_SUBTITLE },
+     { VLC_CODEC_DVBS, AV_CODEC_ID_DVB_SUBTITLE },
+     { VLC_CODEC_SUBT, AV_CODEC_ID_TEXT },
++    /* After AV_CODEC_ID_TEXT, so VLC_CODEC_SUBT still maps to AV_CODEC_ID_TEXT. */
++    { VLC_CODEC_SUBT, AV_CODEC_ID_SUBRIP },
+     { VLC_CODEC_XSUB, AV_CODEC_ID_XSUB },
+     { VLC_CODEC_SSA, AV_CODEC_ID_SSA },
+     /* AV_CODEC_ID_MOV_TEXT */
+@@ -499,7 +505,6 @@ static const struct vlc_avcodec_fourcc spu_codecs[] =
+     /* ffmpeg only: AV_CODEC_ID_REALTEXT */
+     /* ffmpeg only: AV_CODEC_ID_SUBVIEWER1 */
+     /* ffmpeg only: AV_CODEC_ID_SUBVIEWER */
+-    /* ffmpeg only: AV_CODEC_ID_SUBRIP */
+     /* ffmpeg only: AV_CODEC_ID_WEBVTT */
+     /* ffmpeg only: AV_CODEC_ID_MPL2 */
+     /* ffmpeg only: AV_CODEC_ID_VPLAYER */

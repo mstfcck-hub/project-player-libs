@@ -1,0 +1,35 @@
+Subject: contrib: libxml2: update to 2.15.4
+
+Why: VLC 3.0.x builds libxml2 2.15.3. Version 2.15.4 (2026-09-01) fixes
+out-of-bounds reads and integer overflows, CVE-2026-86137 to
+CVE-2026-86144. VLC reads DASH and Smooth
+Streaming manifests and TTML subtitles with this library, and a stream
+server writes them.
+
+Fix: LIBXML2_VERSION 2.15.4 and the SHA-512 of its archive. The SHA-256 of
+that archive is the one in libxml2-2.15.4.sha256sum of download.gnome.org.
+The VLC patch for libxml2 applies unchanged.
+
+Upstream: 3.0.x has 2.15.3 (2026-12-26).
+
+Remove when the pinned VLC commit builds libxml2 2.15.4 or newer.
+---
+diff --git a/contrib/src/libxml2/SHA512SUMS b/contrib/src/libxml2/SHA512SUMS
+index cf54c6b..e86033e 100644
+--- a/contrib/src/libxml2/SHA512SUMS
++++ b/contrib/src/libxml2/SHA512SUMS
+@@ -1 +1 @@
+-6f7f1aabd012454553e851bd1ee548fbd14d21c576f2b2ab9eeedab3dfba51392083f74b34f060e9b538baeea212cdb462b8669c214c711771fb9a897fdc1c60  libxml2-2.15.3.tar.xz
++e162ed16ad6fb6c6ef1c40c6bed66a5f76db177fc24410cc261c9ddc6b19e9b003315db67f67cbcadaf08e546f0672de87bf6f297014af50fe544a781647f584  libxml2-2.15.4.tar.xz
+diff --git a/contrib/src/libxml2/rules.mak b/contrib/src/libxml2/rules.mak
+index bfdd570..f59caee 100644
+--- a/contrib/src/libxml2/rules.mak
++++ b/contrib/src/libxml2/rules.mak
+@@ -1,6 +1,6 @@
+ # libxml2
+ 
+-LIBXML2_VERSION := 2.15.3
++LIBXML2_VERSION := 2.15.4
+ LIBXML2_URL := https://download.gnome.org/sources/libxml2/2.15/libxml2-$(LIBXML2_VERSION).tar.xz
+ 
+ PKGS += libxml2

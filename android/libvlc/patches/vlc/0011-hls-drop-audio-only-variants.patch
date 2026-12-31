@@ -1,0 +1,127 @@
+Subject: hls: drop audio only variants when other variants exist
+
+Why: a master playlist can have a variant with sound only, for slow
+networks. It has the lowest bandwidth, so VLC starts with it, and
+1. the first picture comes one segment late: 4.0 to 4.3 s on the test TV,
+   ExoPlayer 1.2 to 2.1 s (2026-12-27);
+2. when the same playlist is also the EXT-X-MEDIA audio of a video only
+   variant, VLC puts both into one set, and the sound stops when it changes
+   to the video variant.
+
+Fix: the same rule as ExoPlayer (HlsMediaPeriod, Media3 1.11.1): when a
+variant has video (RESOLUTION or a video codec), or when the kind of a
+variant is not known, the variants with only audio codecs are not used. A
+playlist with only audio variants (radio) does not change.
+
+Effect: on a very slow network VLC does not change to sound only. It waits
+for data, as ExoPlayer does.
+
+Tested with VLC 3.0.x on Linux (2026-12-27): the test film opens the
+video decoder after 1.5 s, before 4.3 s; a playlist of case 2 plays sound and
+picture; an audio only playlist plays as before; adaptive_test passes. Two
+cases of adaptive_test expected the old behaviour and are changed.
+
+Upstream: 3.0.x and master keep these variants (2026-12-27).
+
+Remove when VLC does not start with an audio only variant and plays case 2.
+---
+diff --git a/modules/demux/hls/playlist/Parser.cpp b/modules/demux/hls/playlist/Parser.cpp
+--- a/modules/demux/hls/playlist/Parser.cpp
++++ b/modules/demux/hls/playlist/Parser.cpp
+@@ -535,6 +535,7 @@
+             std::string uri;
+             HLSRepresentation *rep;
+             std::list<struct StreamCodec> codecs;
++            es_format_category_e cat; /* VIDEO_ES, AUDIO_ES (audio only) or UNKNOWN_ES */
+         };
+         std::list<struct StreamInfos> streaminfolist;
+ 
+@@ -584,6 +585,7 @@
+             entry.tag = tag;
+             entry.uri = uri->quotedString();
+             entry.rep = nullptr;
++            entry.cat = tag->getAttributeByName("RESOLUTION") ? VIDEO_ES : UNKNOWN_ES;
+ 
+             const Attribute *codecsAttr = tag->getAttributeByName("CODECS");
+             if(codecsAttr)
+@@ -598,6 +600,16 @@
+                     entry.codecs.push_front(s);
+                 }
+ 
++                auto hasCodec = [&entry](es_format_category_e cat)
++                    { return std::any_of(entry.codecs.cbegin(), entry.codecs.cend(),
++                                         [cat](const struct StreamCodec &c)
++                                         { return c.cat == cat; }); };
++                if(hasCodec(VIDEO_ES))
++                    entry.cat = VIDEO_ES;
++                else if(entry.cat == UNKNOWN_ES && hasCodec(AUDIO_ES) &&
++                        !hasCodec(UNKNOWN_ES) && !tag->getAttributeByName("VIDEO"))
++                    entry.cat = AUDIO_ES;
++
+                 /* create codec reference count info per group */
+                 std::list<std::string> mediasCodecs;
+                 for(auto typecat : typescats)
+@@ -639,6 +651,17 @@
+             streaminfolist.push_back(entry);
+         }
+ 
++        /* Modified on 2026-12-27 by the Frosthour project (project-player-libs,
++         * patches/vlc/0011): drop the audio only variants, unless all variants
++         * are audio only. They have the lowest bandwidth, so the playback
++         * started without a picture for one segment. */
++        if(std::any_of(streaminfolist.cbegin(), streaminfolist.cend(),
++                       [](const StreamInfos &si) { return si.cat != AUDIO_ES; }))
++        {
++            streaminfolist.remove_if([](const StreamInfos &si)
++                                     { return si.cat == AUDIO_ES; });
++        }
++
+         /* process all EXT-X-STREAMINF and add them */
+         BaseAdaptationSet *adaptSet = new (std::nothrow) BaseAdaptationSet(period);
+         if(adaptSet)
+diff --git a/modules/demux/adaptive/test/playlist/M3U8.cpp b/modules/demux/adaptive/test/playlist/M3U8.cpp
+--- a/modules/demux/adaptive/test/playlist/M3U8.cpp
++++ b/modules/demux/adaptive/test/playlist/M3U8.cpp
+@@ -78,22 +78,20 @@
+         Expect(m3u->getUrlSegment().toString() == "stdin://");
+         Expect(m3u->getPeriods().size() == 1);
+         Expect(m3u->getFirstPeriod()->getAdaptationSets().size() == 1);
+-        Expect(m3u->getFirstPeriod()->getAdaptationSets().front()->getRepresentations().size() == 4);
++        /* Modified on 2026-12-27 by the Frosthour project (project-player-libs,
++         * patches/vlc/0011): the audio only variant is dropped */
++        Expect(m3u->getFirstPeriod()->getAdaptationSets().front()->getRepresentations().size() == 3);
+         BaseAdaptationSet *set = m3u->getFirstPeriod()->getAdaptationSets().front();
+         const std::vector<BaseRepresentation *> &reps = set->getRepresentations();
+         auto it = std::find_if(reps.cbegin(), reps.cend(),
+                           [](BaseRepresentation *r) { return r->getBandwidth() == 1280000; });
+         Expect(it != reps.end());
+         Expect(static_cast<HLSRepresentation *>(*it)->getPlaylistUrl().toString() == "http://example.com/low.m3u8");
+-        it = std::find_if(reps.cbegin(), reps.cend(),
+-                      [](BaseRepresentation *r) { return r->getBandwidth() == 65000; });
+-        Expect(it != reps.end());
+-        Expect(static_cast<HLSRepresentation *>(*it)->getPlaylistUrl().toString() == "http://example.com/audio-only.m3u8");
+         Expect((*it)->getUrlSegment().toString() == "http://example.com/");
+-        const std::list<std::string> &codecs = (*it)->getCodecs();
+-        Expect(!codecs.empty());
+-        Expect(codecs.front() == "mp4a.40.5");
+         Expect((*it)->needsUpdate(1));
++        it = std::find_if(reps.cbegin(), reps.cend(),
++                      [](BaseRepresentation *r) { return r->getBandwidth() == 65000; });
++        Expect(it == reps.end());
+         delete m3u;
+     }
+     catch(...)
+@@ -123,10 +121,11 @@
+     {
+         Expect(m3u);
+         Expect(m3u->getPeriods().size() == 1);
+-        Expect(m3u->getFirstPeriod()->getAdaptationSets().size() == 3);
++        /* the video only variant, and one set for each audio rendition */
++        Expect(m3u->getFirstPeriod()->getAdaptationSets().size() == 4);
+         BaseAdaptationSet *set = m3u->getFirstPeriod()->getAdaptationSetByID(ID("aac English"));
+         Expect(set);
+-        Expect(set->getRepresentations().size() == 2);
++        Expect(set->getRepresentations().size() == 1);
+         Expect(set->getLang() == "en");
+         Expect(set->getRole().autoSelectable());
+         Expect(set->getRole().isDefault());

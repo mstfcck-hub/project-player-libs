@@ -1,0 +1,82 @@
+Subject: contrib: ffmpeg: build only the formats of TV streams
+
+Why: VLC builds all decoders and demuxers of FFmpeg, about 500 and 350. A
+TV stream needs a small part of them, but a hostile stream can reach each
+one, and most FFmpeg vulnerabilities are in the rare ones.
+
+Fix: --disable-everything and a list of the decoders, parsers, demuxers
+and protocols that TV channels, catch-up, recordings and films use. No
+encoders, no muxers. libgsm, openjpeg and lame are not linked any more.
+FFmpeg adds the parts that a listed part needs by itself (configure,
+*_select). VLC does the rest with its own modules.
+To add a format, add its name to the list.
+
+Upstream: not for upstream, VLC plays every format.
+
+Remove when we need all formats.
+---
+diff --git a/contrib/src/ffmpeg/rules.mak b/contrib/src/ffmpeg/rules.mak
+index 70979a8..c7bdf39 100644
+--- a/contrib/src/ffmpeg/rules.mak
++++ b/contrib/src/ffmpeg/rules.mak
+@@ -30,19 +30,26 @@ FFMPEGCONF = --prefix="$(PREFIX)" --enable-static --disable-shared \
+ 	--cc="$(CC)" \
+ 	--pkg-config="$(PKG_CONFIG)" \
+ 	--disable-doc \
+-	--disable-encoder=vorbis \
+-	--disable-decoder=opus \
+-	--enable-libgsm \
+ 	--disable-debug \
+ 	--disable-avdevice \
+ 	--disable-devices \
+ 	--disable-avfilter \
+-	--disable-filters \
+-	--disable-protocol=concat \
+-	--disable-bsfs \
+ 	--disable-bzlib \
+-	--disable-libvpx \
+-	--enable-bsf=vp9_superframe
++	--disable-libvpx
++
++# Only the formats of TV channels, catch-up, recordings and films.
++# Every other decoder and demuxer is code that a hostile stream could reach.
++# VLC has its own demuxers for TS, PS, MP4, HLS, DASH, ASF, AVI, Ogg, and its own decoders for
++# AV1 (dav1d), Opus, PCM, SMPTE 302M, DVB and DVD subtitles.
++FFMPEGCONF += --disable-everything \
++	--enable-decoder=h264,hevc,mpeg1video,mpeg2video,mpeg4,h263,flv,msmpeg4v2,msmpeg4v3 \
++	--enable-decoder=vp6,vp6f,vp8,vp9,vc1,wmv1,wmv2,wmv3,mjpeg,cavs \
++	--enable-decoder=aac,aac_latm,ac3,eac3,dca,mlp,truehd,mp1float,mp2float,mp3float \
++	--enable-decoder=flac,vorbis,wmav1,wmav2,wmapro,pgssub \
++	--enable-parser=aac,aac_latm,ac3,av1,cavsvideo,dca,dvbsub,flac,h263,h264,hevc,mjpeg \
++	--enable-parser=mlp,mpeg4video,mpegaudio,mpegvideo,opus,vc1,vorbis,vp8,vp9 \
++	--enable-demuxer=flv,live_flv,matroska \
++	--enable-protocol=rtmp,rtmpt
+ 
+ ifdef USE_FFMPEG
+ FFMPEGCONF += \
+@@ -61,24 +68,12 @@ ifdef ENABLE_PDB
+ FFMPEGCONF += --ln_s=false
+ endif
+ 
+-DEPS_ffmpeg = zlib $(DEPS_zlib) gsm $(DEPS_gsm)
+-
+-ifndef USE_LIBAV
+-FFMPEGCONF += \
+-	--enable-libopenjpeg
+-DEPS_ffmpeg += openjpeg
+-endif
++DEPS_ffmpeg = zlib $(DEPS_zlib)
+ 
+ # Optional dependencies
+ ifndef BUILD_NETWORK
+ FFMPEGCONF += --disable-network
+ endif
+-ifdef BUILD_ENCODERS
+-FFMPEGCONF += --enable-libmp3lame
+-DEPS_ffmpeg += lame $(DEPS_lame)
+-else
+-FFMPEGCONF += --disable-encoders --disable-muxers
+-endif
+ 
+ ifneq ($(findstring amf,$(PKGS)),)
+ DEPS_ffmpeg += amf $(DEPS_amf)

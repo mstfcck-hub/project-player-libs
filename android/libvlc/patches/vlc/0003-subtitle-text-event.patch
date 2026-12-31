@@ -1,0 +1,300 @@
+Subject: VLC: send the text of text subtitles to the app
+
+Why: libVLC draws text subtitles itself with FreeType, in its own style, into
+the subtitles surface. The app must draw them in the system caption style, as
+it does for Media3 . The
+libVLC 3 public API gives no subtitle text. Also, a subtitles surface that was
+used once keeps a transparent buffer, which SurfaceFlinger composites on the
+GPU.
+
+Fix:
+- spu_Render() reads the text of the text regions of the subtitles on screen
+  and, when it changed, sets the string variable "sub-text" of the media
+  player (the parent of the video output, as "corks" for the audio output).
+- libvlc media player: "sub-text" sends the new event
+  libvlc_MediaPlayerSubtitleText (lines split by '\n'; "" when none).
+  LIBVLC_MEDIA_PLAYER_HAS_SUBTITLE_TEXT marks the event.
+- spu_Render() returns no subpicture when no region was rendered. With
+  --text-renderer=none (the app's option) a text subtitle gives no region, so
+  the display does not touch its subtitles surface. Image subtitles (DVB,
+  DVD, libass) are still drawn by libVLC.
+
+Upstream: VLC 3.0.x and libVLC 4 have no subtitle text event. The event follows
+the VideoLAN patch "libvlc: events: Add callbacks for record" of libvlcjni.
+
+Remove when libVLC gives the subtitle text by its public API.
+
+Changed files carry a notice (LGPL 2.1 section 2a).
+---
+diff --git a/include/vlc/libvlc_events.h b/include/vlc/libvlc_events.h
+index a15389e..2c6708a 100644
+--- a/include/vlc/libvlc_events.h
++++ b/include/vlc/libvlc_events.h
+@@ -7,6 +7,10 @@
+  * Authors: Filippo Carone <littlejohn@videolan.org>
+  *          Pierre d'Herbemont <pdherbemont@videolan.org>
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0003-subtitle-text-event.patch):
++ * the libvlc_MediaPlayerSubtitleText event.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -95,6 +99,7 @@ enum libvlc_event_e {
+     libvlc_MediaPlayerAudioDevice,
+     libvlc_MediaPlayerChapterChanged,
+     libvlc_MediaPlayerRecordChanged,
++    libvlc_MediaPlayerSubtitleText,
+ 
+     libvlc_MediaListItemAdded=0x200,
+     libvlc_MediaListWillAddItem,
+@@ -294,6 +299,13 @@ typedef struct libvlc_event_t
+             bool recording;
+         } media_player_record_changed;
+ 
++        /* The text subtitles on screen now, lines split by '\n'; "" when
++         * none. Valid only during the callback. */
++        struct
++        {
++            const char *text;
++        } media_player_subtitle_text;
++
+         struct
+         {
+             libvlc_renderer_item_t *item;
+diff --git a/include/vlc/libvlc_media_player.h b/include/vlc/libvlc_media_player.h
+index f8e78f4..bed5ff6 100644
+--- a/include/vlc/libvlc_media_player.h
++++ b/include/vlc/libvlc_media_player.h
+@@ -8,6 +8,10 @@
+  *          Jean-Paul Saman <jpsaman@videolan.org>
+  *          Pierre d'Herbemont <pdherbemont@videolan.org>
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0003-subtitle-text-event.patch):
++ * LIBVLC_MEDIA_PLAYER_HAS_SUBTITLE_TEXT.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -27,6 +31,7 @@
+ #define VLC_LIBVLC_MEDIA_PLAYER_H 1
+ 
+ #define LIBVLC_MEDIA_PLAYER_HAS_RECORDING
++#define LIBVLC_MEDIA_PLAYER_HAS_SUBTITLE_TEXT
+ 
+ # ifdef __cplusplus
+ extern "C" {
+diff --git a/lib/media_player.c b/lib/media_player.c
+index 0fd04c5..780f5ad 100644
+--- a/lib/media_player.c
++++ b/lib/media_player.c
+@@ -5,6 +5,10 @@
+  *
+  * Authors: Clément Stenac <zorglub@videolan.org>
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0003-subtitle-text-event.patch):
++ * the "sub-text" variable sends libvlc_MediaPlayerSubtitleText.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -576,6 +580,21 @@ static int audio_device_changed(vlc_object_t *obj, const char *name,
+     return VLC_SUCCESS;
+ }
+ 
++/* The video output sets "sub-text" when the text subtitles on screen change
++ * (src/video_output/vout_subpictures.c, spu_Render). */
++static int sub_text_changed(vlc_object_t *obj, const char *name,
++                            vlc_value_t old, vlc_value_t cur, void *opaque)
++{
++    libvlc_media_player_t *mp = (libvlc_media_player_t *)obj;
++    libvlc_event_t event;
++
++    event.type = libvlc_MediaPlayerSubtitleText;
++    event.u.media_player_subtitle_text.text = cur.psz_string;
++    libvlc_event_send(&mp->event_manager, &event);
++    VLC_UNUSED(name); VLC_UNUSED(old); VLC_UNUSED(opaque);
++    return VLC_SUCCESS;
++}
++
+ static int mute_changed(vlc_object_t *obj, const char *name, vlc_value_t old,
+                         vlc_value_t cur, void *opaque)
+ {
+@@ -718,6 +737,7 @@ libvlc_media_player_new( libvlc_instance_t *instance )
+     var_Create (mp, "mute", VLC_VAR_BOOL);
+     var_Create (mp, "volume", VLC_VAR_FLOAT);
+     var_Create (mp, "corks", VLC_VAR_INTEGER);
++    var_Create (mp, "sub-text", VLC_VAR_STRING);
+     var_Create (mp, "audio-filter", VLC_VAR_STRING);
+     var_Create (mp, "role", VLC_VAR_STRING | VLC_VAR_DOINHERIT);
+     var_Create (mp, "amem-data", VLC_VAR_ADDRESS);
+@@ -777,6 +797,7 @@ libvlc_media_player_new( libvlc_instance_t *instance )
+     vlc_mutex_init(&mp->object_lock);
+ 
+     var_AddCallback(mp, "corks", corks_changed, NULL);
++    var_AddCallback(mp, "sub-text", sub_text_changed, NULL);
+     var_AddCallback(mp, "audio-device", audio_device_changed, NULL);
+     var_AddCallback(mp, "mute", mute_changed, NULL);
+     var_AddCallback(mp, "volume", volume_changed, NULL);
+@@ -831,6 +852,7 @@ static void libvlc_media_player_destroy( libvlc_media_player_t *p_mi )
+     var_DelCallback( p_mi, "mute", mute_changed, NULL );
+     var_DelCallback( p_mi, "audio-device", audio_device_changed, NULL );
+     var_DelCallback( p_mi, "corks", corks_changed, NULL );
++    var_DelCallback( p_mi, "sub-text", sub_text_changed, NULL );
+ 
+     /* No need for lock_input() because no other threads knows us anymore */
+     if( p_mi->input.p_thread )
+diff --git a/src/video_output/vout_subpictures.c b/src/video_output/vout_subpictures.c
+index 68dde84..cfdcbd0 100644
+--- a/src/video_output/vout_subpictures.c
++++ b/src/video_output/vout_subpictures.c
+@@ -8,6 +8,12 @@
+  *          Samuel Hocevar <sam@zoy.org>
+  *          Gildas Bazin <gbazin@videolan.org>
+  *
++ * Modified on 2026-12-12 by the Frosthour project (project-player-libs,
++ * android/libvlc/patches/vlc/0003-subtitle-text-event.patch):
++ * spu_Render() reports the text of the text subtitles on screen
++ * in the "sub-text" variable of the media player, and returns no
++ * subpicture when no region was rendered.
++ *
+  * This program is free software; you can redistribute it and/or modify it
+  * under the terms of the GNU Lesser General Public License as published by
+  * the Free Software Foundation; either version 2.1 of the License, or
+@@ -39,6 +45,7 @@
+ #include <vlc_vout.h>
+ #include <vlc_filter.h>
+ #include <vlc_spu.h>
++#include <vlc_memstream.h>
+ 
+ #include "../libvlc.h"
+ #include "vout_internal.h"
+@@ -96,6 +103,8 @@ struct spu_private_t {
+     /* */
+     vlc_tick_t          last_sort_date;
+     vout_thread_t       *vout;
++
++    char *last_text;   /**< last "sub-text" value; NULL is no text */
+ };
+ 
+ /*****************************************************************************
+@@ -1376,6 +1385,7 @@ void spu_Destroy(spu_t *spu)
+     vlc_mutex_destroy(&sys->filter_chain_lock);
+     free(sys->source_chain_update);
+     free(sys->filter_chain_update);
++    free(sys->last_text);
+ 
+     /* Destroy all remaining subpictures */
+     SpuHeapClean(&sys->heap);
+@@ -1523,6 +1533,74 @@ void spu_PutSubpicture(spu_t *spu, subpicture_t *subpic)
+     vlc_mutex_unlock(&sys->lock);
+ }
+ 
++/**
++ * The text of the text regions of the subtitles in the array, one region per
++ * line ('\n' between regions), or NULL when there is none.
++ */
++static char *SpuSubtitleText(subpicture_t *const *subpicture_array,
++                             unsigned subpicture_count)
++{
++    struct vlc_memstream stream;
++    bool empty = true;
++
++    if (vlc_memstream_open(&stream) != 0)
++        return NULL;
++    for (unsigned i = 0; i < subpicture_count; i++) {
++        const subpicture_t *subpic = subpicture_array[i];
++        if (!subpic->b_subtitle)
++            continue;
++        for (const subpicture_region_t *r = subpic->p_region; r; r = r->p_next) {
++            if (!r->p_text)
++                continue;
++            if (!empty)
++                vlc_memstream_putc(&stream, '\n');
++            empty = false;
++            for (const text_segment_t *t = r->p_text; t; t = t->p_next)
++                if (t->psz_text)
++                    vlc_memstream_puts(&stream, t->psz_text);
++        }
++    }
++    if (vlc_memstream_close(&stream) != 0)
++        return NULL;
++    if (empty) {
++        free(stream.ptr);
++        return NULL;
++    }
++    return stream.ptr;
++}
++
++/**
++ * Sets the "sub-text" variable of the media player (the parent of the video
++ * output) when the text on screen changed. The app draws the text itself
++ * (--text-renderer=none), in its own subtitle style.
++ */
++static void SpuReportText(spu_t *spu, char *text)
++{
++    spu_private_t *sys = spu->p;
++
++    if (text && *text == '\0') {
++        free(text);
++        text = NULL;
++    }
++    vlc_mutex_lock(&sys->lock);
++    const bool changed = (text == NULL) != (sys->last_text == NULL)
++                      || (text && strcmp(text, sys->last_text) != 0);
++    if (changed) {
++        free(sys->last_text);
++        sys->last_text = text;
++    }
++    vlc_mutex_unlock(&sys->lock);
++    if (!changed) {
++        free(text);
++        return;
++    }
++
++    vlc_object_t *vout = spu->obj.parent;
++    vlc_object_t *player = vout ? vout->obj.parent : NULL;
++    if (player && (var_Type(player, "sub-text") & VLC_VAR_CLASS) == VLC_VAR_STRING)
++        var_SetString(player, "sub-text", text ? text : "");
++}
++
+ subpicture_t *spu_Render(spu_t *spu,
+                          const vlc_fourcc_t *chroma_list,
+                          const video_format_t *fmt_dst,
+@@ -1591,6 +1669,7 @@ subpicture_t *spu_Render(spu_t *spu,
+                          render_subtitle_date, render_osd_date, ignore_osd);
+     if (subpicture_count <= 0) {
+         vlc_mutex_unlock(&sys->lock);
++        SpuReportText(spu, NULL);
+         return NULL;
+     }
+ 
+@@ -1606,6 +1685,9 @@ subpicture_t *spu_Render(spu_t *spu,
+      * XXX The order is *really* important for overlap subtitles positionning */
+     qsort(subpicture_array, subpicture_count, sizeof(*subpicture_array), SubpictureCmp);
+ 
++    /* The text on screen, for the app (SpuReportText). */
++    char *text = SpuSubtitleText(subpicture_array, subpicture_count);
++
+     /* Render the subpictures */
+     subpicture_t *render = SpuRenderSubpictures(spu,
+                                                 subpicture_count, subpicture_array,
+@@ -1616,6 +1698,15 @@ subpicture_t *spu_Render(spu_t *spu,
+                                                 render_osd_date);
+     vlc_mutex_unlock(&sys->lock);
+ 
++    SpuReportText(spu, text);
++
++    /* Without a text renderer a text subtitle gives no region. An empty
++     * subpicture would still make the display fill its subtitles surface
++     * (android display.c), a layer that the compositor then blends. */
++    if (render && !render->p_region) {
++        subpicture_Delete(render);
++        return NULL;
++    }
+     return render;
+ }
+ 
